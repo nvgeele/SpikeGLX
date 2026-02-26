@@ -17,9 +17,16 @@
 /* ---------------------------------------------------------------- */
 
 #ifdef Q_OS_WIN
+    #include <windows.h>
     #include <QDir>
     #include <GL/gl.h>
-    #include <windows.h>
+    // Ensure OpenGL 1.1 functions are declared
+    #ifndef WINGDIAPI
+        #define WINGDIAPI __declspec(dllimport)
+    #endif
+    #ifndef APIENTRY
+        #define APIENTRY __stdcall
+    #endif
 #elif defined(Q_WS_X11)
     #include <GL/gl.h>
     #include <GL/glx.h>
@@ -427,16 +434,34 @@ bool hasOpenGLXExtension( const char * )
 
 bool hasOpenGLExtension( const char *ext_name )
 {
+    // Note: GL_EXTENSIONS was deprecated in OpenGL 3.0 and removed in 3.2 core.
+    // Modern code should use glGetStringi(GL_EXTENSIONS, index) with glGetIntegerv(GL_NUM_EXTENSIONS).
+    // However, this legacy code path may not have a current OpenGL context in all cases.
+    // For robustness, we return false if OpenGL functions are not available.
+
+    // Check if we can even call glGetError (indicates OpenGL is initialized)
+    GLenum err = glGetError();
+    if( err == GL_INVALID_OPERATION ) {
+        // No OpenGL context available
+        return hasOpenGLXExtension( ext_name );
+    }
+
     static const GLubyte    *ext_str = 0;
     static const GLubyte    space = static_cast<GLubyte>(' ');
 
-    if( !ext_str )
+    if( !ext_str ) {
+        // Try to get extensions string (may fail in core profile)
         ext_str = glGetString( GL_EXTENSIONS );
 
+        // Clear any error that might have occurred
+        glGetError();
+    }
+
     if( !ext_str ) {
-        Warning()
-            << "Could not get GL_EXTENSIONS! ("
-            << glGetErrorString( glGetError() ) << ")";
+        // GL_EXTENSIONS not supported (likely OpenGL 3.2+ core profile)
+        // Would need glGetStringi, but we don't have the modern function pointers
+        // In this case, just check GLX extensions as fallback
+        return hasOpenGLXExtension( ext_name );
     }
     else {
         const GLubyte   *x0, *xlim, *s1;

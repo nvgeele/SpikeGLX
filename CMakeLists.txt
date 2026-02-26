@@ -10,8 +10,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Build options
 option(HAVE_IMEC "Enable IMEC probe support" ON)
-option(HAVE_VISA "Enable VISA library support" ON)
-option(HAVE_NIDAQmx "Enable National Instruments DAQ support" ON)
+option(HAVE_VISA "Enable VISA library support" OFF)
+option(HAVE_NIDAQmx "Enable National Instruments DAQ support" OFF)
 option(DO_SNAPSHOTS "Enable snapshot diagnostics" OFF)
 
 # Set output directories
@@ -24,6 +24,9 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
+# Tell AUTOUIC where to find .ui files
+set(CMAKE_AUTOUIC_SEARCH_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/Forms)
+
 # Find Qt6
 find_package(Qt6 6.9 REQUIRED COMPONENTS
     Core
@@ -33,6 +36,9 @@ find_package(Qt6 6.9 REQUIRED COMPONENTS
     Network
     Svg
 )
+
+# Find OpenGL
+find_package(OpenGL REQUIRED)
 
 # Platform-specific configurations
 if(WIN32)
@@ -44,6 +50,12 @@ if(WIN32)
         __WINDOWS_DS__
     )
     
+    # Add /FS flag for MSVC to allow parallel compilation
+    # Add /MP flag for MSVC to enable multi-processor compilation
+    if(MSVC)
+        add_compile_options(/FS /MP)
+    endif()
+
     # Set target name based on NIDAQmx support
     if(HAVE_NIDAQmx)
         set(TARGET_NAME "SpikeGLX")
@@ -698,6 +710,7 @@ target_link_libraries(${TARGET_NAME} PRIVATE
     Qt6::OpenGLWidgets
     Qt6::Network
     Qt6::Svg
+    OpenGL::GL
 )
 
 # Platform-specific libraries
@@ -711,7 +724,7 @@ if(WIN32)
         )
         
         if(HAVE_IMEC)
-            target_link_libraries(${TARGET_NAME} PRIVATE NeuropixAPI_x64_4_1_3)
+            target_link_libraries(${TARGET_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/IMEC/NeuropixAPI_x64_4_1_3.lib")
         endif()
         
         if(HAVE_VISA)
@@ -764,3 +777,64 @@ install(TARGETS ${TARGET_NAME}
     BUNDLE DESTINATION .
     RUNTIME DESTINATION bin
 )
+
+# Copy NeuropixAPI DLL and Qt6 DLLs to output directory (Windows only)
+if(WIN32)
+    # Copy all DLL files from IMEC directory after build
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        file(GLOB IMEC_DLLS "${CMAKE_CURRENT_SOURCE_DIR}/IMEC/*.dll")
+        foreach(DLL_FILE ${IMEC_DLLS})
+            get_filename_component(DLL_NAME "${DLL_FILE}" NAME)
+            add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${DLL_FILE}"
+                    "$<TARGET_FILE_DIR:${TARGET_NAME}>/${DLL_NAME}"
+                COMMENT "Copying ${DLL_NAME} to output directory"
+            )
+        endforeach()
+    endif()
+
+    # Copy required Qt6 DLLs after build
+    # Get Qt6 installation directory from the Core component
+    get_target_property(QT6_QMAKE_EXECUTABLE Qt6::qmake IMPORTED_LOCATION)
+    get_filename_component(QT6_BIN_DIR "${QT6_QMAKE_EXECUTABLE}" DIRECTORY)
+
+    # List of Qt6 modules to copy (without .dll extension or 'd' suffix)
+    set(QT6_MODULES
+        Qt6Core
+        Qt6Gui
+        Qt6Widgets
+        Qt6OpenGL
+        Qt6OpenGLWidgets
+        Qt6Network
+        Qt6Svg
+    )
+
+    foreach(MODULE ${QT6_MODULES})
+        # Copy the appropriate DLL based on build configuration
+        # Debug builds use DLLs with 'd' suffix (e.g., Qt6Cored.dll)
+        # Release builds use DLLs without suffix (e.g., Qt6Core.dll)
+        add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${QT6_BIN_DIR}/$<IF:$<CONFIG:Debug>,${MODULE}d.dll,${MODULE}.dll>"
+                "$<TARGET_FILE_DIR:${TARGET_NAME}>/$<IF:$<CONFIG:Debug>,${MODULE}d.dll,${MODULE}.dll>"
+            COMMENT "Copying ${MODULE}$<$<CONFIG:Debug>:d>.dll to output directory"
+        )
+    endforeach()
+
+    # Copy Qt6 platform plugin (required for Qt applications)
+    # Create platforms directory in output
+    add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:${TARGET_NAME}>/platforms"
+        COMMENT "Creating platforms directory"
+    )
+
+    # Copy the Windows platform plugin
+    add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${QT6_BIN_DIR}/../plugins/platforms/$<IF:$<CONFIG:Debug>,qwindowsd.dll,qwindows.dll>"
+            "$<TARGET_FILE_DIR:${TARGET_NAME}>/platforms/$<IF:$<CONFIG:Debug>,qwindowsd.dll,qwindows.dll>"
+        COMMENT "Copying qwindows$<$<CONFIG:Debug>:d>.dll platform plugin"
+    )
+endif()
